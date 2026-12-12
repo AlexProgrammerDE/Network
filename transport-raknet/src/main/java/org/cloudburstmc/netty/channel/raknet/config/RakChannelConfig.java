@@ -51,4 +51,16 @@ public interface RakChannelConfig extends ChannelConfig {
     int getFlushInterval();
 
     void setFlushInterval(int intervalMillis);
+
+    void setMaxQueuedBytes(int maxQueuedBytes);
+
+    int getMaxQueuedBytes();
+
+    void setMaxSplitQueuedBytes(int maxSplitQueuedBytes);
+
+    int getMaxSplitQueuedBytes();
+
+    void setMaxOrderingQueuedBytes(int maxOrderingQueuedBytes);
+
+    int getMaxOrderingQueuedBytes();
 }

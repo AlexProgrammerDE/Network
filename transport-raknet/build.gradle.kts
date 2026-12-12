@@ -14,18 +14,29 @@
  * under the License.
  */
 
+import org.gradle.api.tasks.testing.logging.TestLogEvent
+
 description = "RakNet transport for Netty"
 
 dependencies {
-    api(libs.netty.common)
-    api(libs.netty.buffer)
-    api(libs.netty.codec)
-    api(libs.netty.transport)
+    api(project(":transport-common"))
+    api(libs.bundles.netty)
+    api(libs.netty.codec.haproxy)
     api(libs.expiringmap)
 
-    testImplementation(libs.junit.jupiter.engine)
-    testImplementation(libs.junit.jupiter.api)
-    testImplementation(libs.junit.jupiter.params)
+    testImplementation(libs.bundles.junit)
+    testImplementation(variantOf(libs.netty.transport.native.epoll) { classifier("linux-x86_64") })
+    testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+tasks.withType<Test> {
+    useJUnitPlatform()
+
+    testLogging {
+        // Optionally pass -PshowTestLogs=true to show STDOUT/STDERR from tests
+        showStandardStreams = project.findProperty("showTestLogs") == "true"
+        events(TestLogEvent.PASSED, TestLogEvent.SKIPPED, TestLogEvent.FAILED)
+    }
 }
 
 tasks.jar {

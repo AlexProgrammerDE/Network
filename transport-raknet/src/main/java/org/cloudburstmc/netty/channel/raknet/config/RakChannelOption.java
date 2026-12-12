@@ -153,10 +153,88 @@ public class RakChannelOption<T> extends ChannelOption<T> {
             valueOf(RakChannelOption.class, "RAK_GLOBAL_PACKET_LIMIT");
 
     /**
-     * Whether to send a cookie to the client during the connection process.
+     * Whether the client should be run in compatibility mode for closer behavior to the vanilla client RakNet implementation.
      */
-    public static final ChannelOption<Boolean> RAK_SEND_COOKIE =
-            valueOf(RakChannelOption.class, "RAK_SEND_COOKIE");
+    public static final ChannelOption<Boolean> RAK_COMPATIBILITY_MODE =
+            valueOf(RakChannelOption.class, "RAK_COMPATIBILITY_MODE");
+
+    /**
+     * An array of MTU sizes that the RakNet client will use when initially connecting.
+     */
+    public static final ChannelOption<Integer[]> RAK_MTU_SIZES =
+            valueOf(RakChannelOption.class, "RAK_MTU_SIZES");
+
+    /**
+     * Whether to use the IP_DONT_FRAGMENT option for the client channel.
+     */
+    public static final ChannelOption<Boolean> RAK_IP_DONT_FRAGMENT =
+            valueOf(RakChannelOption.class, "RAK_IP_DONT_FRAGMENT");
+
+    /**
+     * The amount of internal addresses to send from the client in New Incoming Connection packets.
+     */
+    public static final ChannelOption<Integer> RAK_CLIENT_INTERNAL_ADDRESSES =
+            valueOf(RakChannelOption.class, "RAK_CLIENT_INTERNAL_ADDRESSES");
+
+
+    /**
+     * The time between the client sending connection attempts in milliseconds.
+     */
+    public static final ChannelOption<Integer> RAK_TIME_BETWEEN_SEND_CONNECTION_ATTEMPTS_MS =
+            valueOf(RakChannelOption.class, "RAK_TIME_BETWEEN_SEND_CONNECTION_ATTEMPTS_MS");
+
+    /**
+     * The maximum number of connection attempts the client will make before failing when the server
+     * repeatedly denies the connection for a transient reason (already connected, no free incoming
+     * connections or the IP recently connected / is being rate limited).
+     */
+    public static final ChannelOption<Integer> RAK_MAX_CONNECTION_ATTEMPTS =
+            valueOf(RakChannelOption.class, "RAK_MAX_CONNECTION_ATTEMPTS");
+
+    /**
+     * Maximum amount of bytes that can be queued in a single RakNet session.
+     */
+    public static final ChannelOption<Integer> RAK_MAX_QUEUED_BYTES =
+            valueOf(RakChannelOption.class, "RAK_MAX_QUEUED_BYTES");
+
+    /**
+     * Maximum amount of payload bytes that may be retained across in-progress split packet reassemblies
+     * in a single RakNet session. The session is closed if this is exceeded. A value of 0 disables the limit.
+     */
+    public static final ChannelOption<Integer> RAK_MAX_SPLIT_QUEUED_BYTES =
+            valueOf(RakChannelOption.class, "RAK_MAX_SPLIT_QUEUED_BYTES");
+
+    /**
+     * Maximum amount of payload bytes that may be buffered across all ordering channels while waiting for a
+     * missing ordered packet in a single RakNet session. The session is closed if this is exceeded.
+     * A value of 0 disables the limit.
+     */
+    public static final ChannelOption<Integer> RAK_MAX_ORDERING_QUEUED_BYTES =
+            valueOf(RakChannelOption.class, "RAK_MAX_ORDERING_QUEUED_BYTES");
+
+    /**
+     * The cookie mode the RakNet server will use when handling client connections.
+     */
+    public static final ChannelOption<RakServerCookieMode> RAK_SERVER_COOKIE_MODE =
+            valueOf(RakChannelOption.class, "RAK_SERVER_COOKIE_MODE");
+
+    /**
+     * The secret key used for generating stateless cookies. Must be exactly 16 bytes. One will be generated if not set.
+     */
+    public static final ChannelOption<byte[]> RAK_SERVER_COOKIE_SECRET =
+            valueOf(RakChannelOption.class, "RAK_SERVER_COOKIE_SECRET");
+
+    /**
+     * Use proxy protocol to determine the client's ip.
+     */
+    public static final ChannelOption<Boolean> RAK_PROXY_PROTOCOL =
+            valueOf(RakChannelOption.class, "RAK_PROXY_PROTOCOL");
+
+    /**
+     * Called to determine if a connection should be accepted.
+     */
+    public static final ChannelOption<RakServerThrottle> RAK_THROTTLE =
+            valueOf(RakChannelOption.class, "RAK_THROTTLE");
 
     @SuppressWarnings("deprecation")
     protected RakChannelOption() {

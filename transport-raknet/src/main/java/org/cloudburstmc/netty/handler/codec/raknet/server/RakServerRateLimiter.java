@@ -26,6 +26,7 @@ import org.cloudburstmc.netty.channel.raknet.RakServerChannel;
 import org.cloudburstmc.netty.channel.raknet.config.RakServerMetrics;
 
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -38,10 +39,10 @@ public class RakServerRateLimiter extends SimpleChannelInboundHandler<DatagramPa
 
     private final RakServerChannel channel;
 
-    private final ConcurrentHashMap<InetAddress, AtomicInteger> rateLimitMap = new ConcurrentHashMap<>();
-    private final Map<InetAddress, Long> blockedConnections = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<InetSocketAddress, AtomicInteger> rateLimitMap = new ConcurrentHashMap<>();
+    private final Map<InetSocketAddress, Long> blockedConnections = new ConcurrentHashMap<>();
 
-    private final Collection<InetAddress> exceptions = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Collection<InetSocketAddress> exceptions = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     private final AtomicLong globalCounter = new AtomicLong(0);
 
@@ -65,19 +66,19 @@ public class RakServerRateLimiter extends SimpleChannelInboundHandler<DatagramPa
         this.rateLimitMap.clear();
     }
 
-    private void onRakTick() {
+    protected void onRakTick() {
         this.rateLimitMap.clear();
         this.globalCounter.set(0);
     }
 
-    private void onBlockedTick() {
+    protected void onBlockedTick() {
         long currTime = System.currentTimeMillis();
 
         RakServerMetrics metrics = this.channel.config().getMetrics();
 
-        Iterator<Map.Entry<InetAddress, Long>> iterator = this.blockedConnections.entrySet().iterator();
+        Iterator<Map.Entry<InetSocketAddress, Long>> iterator = this.blockedConnections.entrySet().iterator();
         while (iterator.hasNext()) {
-            Map.Entry<InetAddress, Long> entry = iterator.next();
+            Map.Entry<InetSocketAddress, Long> entry = iterator.next();
             if (entry.getValue() != 0 && currTime > entry.getValue()) {
                 iterator.remove();
                 log.info("Unblocked address {}", entry.getKey());
@@ -88,7 +89,7 @@ public class RakServerRateLimiter extends SimpleChannelInboundHandler<DatagramPa
         }
     }
 
-    public boolean blockAddress(InetAddress address, long time, TimeUnit unit) {
+    public boolean blockAddress(InetSocketAddress address, long time, TimeUnit unit) {
         if (this.exceptions.contains(address)) {
             return false;
         }
@@ -102,7 +103,7 @@ public class RakServerRateLimiter extends SimpleChannelInboundHandler<DatagramPa
         return true;
     }
 
-    public void unblockAddress(InetAddress address) {
+    public void unblockAddress(InetSocketAddress address) {
         if (this.blockedConnections.remove(address) == null) {
             return;
         }
@@ -110,20 +111,28 @@ public class RakServerRateLimiter extends SimpleChannelInboundHandler<DatagramPa
         log.info("Unblocked address {}", address);
 
         if (this.channel.config().getMetrics() != null) {
-            this.channel.config().getMetrics().addressBlocked(address);
+            this.channel.config().getMetrics().addressUnblocked(address);
         }
     }
 
-    public boolean isAddressBlocked(InetAddress address) {
+    public boolean isAddressBlocked(InetSocketAddress address) {
         return this.blockedConnections.containsKey(address);
     }
 
-    public void addException(InetAddress address) {
+    public void addException(InetSocketAddress address) {
         this.exceptions.add(address);
     }
 
-    public void removeException(InetAddress address) {
+    public void removeException(InetSocketAddress address) {
         this.exceptions.remove(address);
+    }
+
+    public Collection<InetSocketAddress> getExceptions() {
+        return Collections.unmodifiableCollection(this.exceptions);
+    }
+
+    protected int getAddressMaxPacketCount(InetSocketAddress address) {
+        return this.channel.config().getPacketLimit();
     }
 
     @Override
@@ -135,13 +144,13 @@ public class RakServerRateLimiter extends SimpleChannelInboundHandler<DatagramPa
             return;
         }
 
-        InetAddress address = datagram.sender().getAddress();
+        InetSocketAddress address = datagram.sender();
         if (this.blockedConnections.containsKey(address)) {
             return;
         }
 
         AtomicInteger counter = this.rateLimitMap.computeIfAbsent(address, a -> new AtomicInteger());
-        if (counter.incrementAndGet() > this.channel.config().getPacketLimit() &&
+        if (counter.incrementAndGet() > this.getAddressMaxPacketCount(address) &&
                 this.blockAddress(address, 10, TimeUnit.SECONDS)) {
             log.warn("[{}] Blocked because packet limit was reached", address);
         } else {

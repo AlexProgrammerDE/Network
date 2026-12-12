@@ -27,6 +27,7 @@ import org.cloudburstmc.netty.util.RakUtils;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.Objects;
+import java.util.concurrent.RejectedExecutionException;
 
 public abstract class ProxyChannel<T extends Channel> implements Channel {
 
@@ -45,7 +46,19 @@ public abstract class ProxyChannel<T extends Channel> implements Channel {
     }
 
     public void onCloseTriggered(ChannelPromise promise) {
-        this.channel.close(this.correctPromise(promise));
+        ChannelPromise parentPromise = this.correctPromise(promise);
+        if (!this.channel.isRegistered() || !this.channel.eventLoop().inEventLoop()) {
+            // Off the loop, Netty already runs the close as a task of its own
+            this.channel.close(parentPromise);
+            return;
+        }
+        // The close may come from a handler in the middle of the parent's read loop. Netty's native datagram loops
+        // read the fd once more after a close, and by then another socket may have its number, so let the loop end first.
+        try {
+            this.channel.eventLoop().execute(() -> this.channel.close(parentPromise));
+        } catch (RejectedExecutionException e) {
+            this.channel.close(parentPromise);
+        }
     }
 
     public ChannelPromise correctPromise(ChannelPromise remotePromise) {
@@ -170,7 +183,7 @@ public abstract class ProxyChannel<T extends Channel> implements Channel {
 
     @Override
     public ChannelFuture disconnect() {
-        return this.pipeline.disconnect();
+        return this.disconnect(this.newPromise());
     }
 
     @Override
@@ -200,7 +213,26 @@ public abstract class ProxyChannel<T extends Channel> implements Channel {
 
     @Override
     public ChannelFuture disconnect(ChannelPromise promise) {
-        return this.pipeline.disconnect(promise);
+        EventLoop eventLoop = this.eventLoop();
+        if (eventLoop.inEventLoop()) {
+            this.disconnect0(promise);
+        } else {
+            try {
+                eventLoop.execute(() -> this.disconnect0(promise));
+            } catch (RejectedExecutionException e) {
+                promise.tryFailure(e);
+            }
+        }
+        return promise;
+    }
+
+    private void disconnect0(ChannelPromise promise) {
+        // Netty disconnects without checking the socket is open, and a closed parent's fd may belong to another socket by now
+        if (this.isOpen()) {
+            this.pipeline.disconnect(promise);
+        } else {
+            promise.trySuccess();
+        }
     }
 
     @Override

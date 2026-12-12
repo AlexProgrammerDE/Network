@@ -14,17 +14,35 @@
  * under the License.
  */
 
+val networkVersion = System.getenv("NETWORK_PUBLISH_VERSION")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: rootProject.property("version") as String
+
 subprojects {
     apply(plugin = "java-library")
     apply(plugin = "maven-publish")
     apply(plugin = "signing")
+    apply(plugin = "jacoco")
+
+    tasks.withType<Test>().configureEach {
+        finalizedBy(tasks.withType<JacocoReport>())
+    }
+    tasks.withType<JacocoReport>().configureEach {
+        dependsOn(tasks.withType<Test>())
+        reports {
+            xml.required.set(true)
+            html.required.set(true)
+        }
+    }
 
     group = "org.cloudburstmc.netty"
-    version = rootProject.property("version") as String
+    version = networkVersion
 
     repositories {
         mavenLocal()
         mavenCentral()
+        maven("https://repo.opencollab.dev/main")
     }
 
     configure<JavaPluginExtension> {
@@ -102,6 +120,9 @@ subprojects {
             options.encoding = "UTF-8"
         }
         named<Test>("test") {
+            minHeapSize = "512m"
+            maxHeapSize = "1024m"
+            jvmArgs = listOf("-XX:MaxMetaspaceSize=512m")
             useJUnitPlatform()
         }
     }

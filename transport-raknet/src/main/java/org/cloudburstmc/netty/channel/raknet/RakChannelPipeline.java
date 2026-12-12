@@ -22,6 +22,7 @@ import io.netty.channel.DefaultChannelPipeline;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
+import org.cloudburstmc.netty.channel.TransportDisconnectReason;
 import org.cloudburstmc.netty.channel.raknet.packet.EncapsulatedPacket;
 
 public class RakChannelPipeline extends DefaultChannelPipeline {
@@ -56,11 +57,19 @@ public class RakChannelPipeline extends DefaultChannelPipeline {
                 this.child.pipeline().fireChannelRead(message).fireChannelReadComplete();
             } else {
                 this.child.eventLoop().execute(() -> {
-                    this.child.pipeline()
-                            .fireChannelRead(message)
-                            .fireChannelReadComplete();
+                    try {
+                        this.child.pipeline()
+                                .fireChannelRead(message)
+                                .fireChannelReadComplete();
+                    } catch (Throwable t) {
+                        log.error("Exception in child pipeline for {}, closing", child.remoteAddress(), t);
+                        child.close(child.newPromise().setFailure(t));
+                    }
                 });
             }
+        } catch (Throwable throwable) {
+            log.error("Exception thrown while processing message in RakNet pipeline, closing channel {}", child.toString(), throwable);
+            this.child.close(this.child.newPromise().setFailure(throwable));
         } finally {
             ReferenceCountUtil.release(msg);
         }
@@ -69,13 +78,14 @@ public class RakChannelPipeline extends DefaultChannelPipeline {
     @Override
     protected void onUnhandledInboundUserEventTriggered(Object evt) {
         this.child.pipeline().fireUserEventTriggered(evt);
-        if (evt instanceof RakDisconnectReason) {
+        if (evt instanceof TransportDisconnectReason) {
             this.child.close();
         }
     }
 
     @Override
     protected void onUnhandledInboundException(Throwable cause) {
-        log.error("Exception thrown in RakNet pipeline", cause);
+        log.error("Exception thrown in RakNet pipeline, closing channel {}", child.toString(), cause);
+        child.close(child.newPromise().setFailure(cause));
     }
 }

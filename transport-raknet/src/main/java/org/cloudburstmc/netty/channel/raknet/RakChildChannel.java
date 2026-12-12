@@ -18,6 +18,9 @@ package org.cloudburstmc.netty.channel.raknet;
 
 import io.netty.channel.*;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.internal.logging.InternalLogger;
+import io.netty.util.internal.logging.InternalLoggerFactory;
+import org.cloudburstmc.netty.channel.raknet.config.DefaultChannelToServerProxyMetrics;
 import org.cloudburstmc.netty.channel.raknet.config.DefaultRakSessionConfig;
 import org.cloudburstmc.netty.channel.raknet.config.RakChannelConfig;
 import org.cloudburstmc.netty.handler.codec.raknet.common.*;
@@ -28,24 +31,29 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.NonWritableChannelException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 public class RakChildChannel extends AbstractChannel implements RakChannel {
 
+    private static final InternalLogger log = InternalLoggerFactory.getInstance(RakChildChannel.class);
     private static final ChannelMetadata metadata = new ChannelMetadata(true);
 
     private final RakChannelConfig config;
     private final InetSocketAddress remoteAddress;
+    private final InetSocketAddress localAddress;
+    private final InetSocketAddress clientAddress;
     private final DefaultChannelPipeline rakPipeline;
     private volatile boolean open = true;
     private volatile boolean active;
 
-    RakChildChannel(InetSocketAddress remoteAddress, RakServerChannel parent, long guid, int version, int mtu, Consumer<RakChannel> childConsumer) {
+    RakChildChannel(InetSocketAddress remoteAddress, InetSocketAddress localAddress, InetSocketAddress clientAddress, RakServerChannel parent, long guid, int mtu, Consumer<RakChannel> childConsumer) {
         super(parent);
         this.remoteAddress = remoteAddress;
-        this.config = new DefaultRakSessionConfig(this);
+        this.localAddress = localAddress;
+        this.clientAddress = clientAddress;
+        this.config = new DefaultRakSessionConfig(this, new DefaultChannelToServerProxyMetrics(parent, this));
         this.config.setGuid(guid);
-        this.config.setProtocolVersion(version);
         this.config.setMtu(mtu);
         // Allow user to configure the child channel before we initialize pipeline
         // This is not the same as bootstrap.childOption() as Bootstrap does not allow setting options per channel
@@ -80,12 +88,12 @@ public class RakChildChannel extends AbstractChannel implements RakChannel {
 
     @Override
     public SocketAddress localAddress0() {
-        return this.parent().localAddress();
+        return this.localAddress;
     }
 
     @Override
     public SocketAddress remoteAddress0() {
-        return this.remoteAddress;
+        return this.clientAddress;
     }
 
     @Override
@@ -96,6 +104,10 @@ public class RakChildChannel extends AbstractChannel implements RakChannel {
     @Override
     public InetSocketAddress remoteAddress() {
         return (InetSocketAddress) super.remoteAddress();
+    }
+
+    public InetSocketAddress remoteOrProxyAddress() {
+        return remoteAddress;
     }
 
     @Override
@@ -154,12 +166,31 @@ public class RakChildChannel extends AbstractChannel implements RakChannel {
 
     @Override
     protected void doDisconnect() throws Exception {
-        this.close();
+        RakSessionCodec sessionCodec = this.rakPipeline.get(RakSessionCodec.class);
+        if (sessionCodec == null) {
+            return; // Already closed and torn down
+        }
+        try {
+            // Notify the peer, after which the session closes this channel
+            sessionCodec.disconnect();
+        } catch (RejectedExecutionException e) {
+            // The server's event loop is shutting down, so close without notifying
+            this.close();
+        }
     }
 
     @Override
     protected void doClose() throws Exception {
-        this.open = false;
+        // closeForcibly() reaches here without completing the close future, and can follow a close
+        if (this.open) {
+            this.open = false;
+            try {
+                ((RakServerChannel) this.parent()).onChildClosed(this);
+            } catch (Throwable t) {
+                // Thrown here, it would only fail the close promise, which callers rarely check
+                log.warn("Failed to release child channel {}", this, t);
+            }
+        }
     }
 
     @Override

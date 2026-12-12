@@ -22,7 +22,7 @@ import io.netty.channel.*;
 import io.netty.handler.codec.CorruptedFrameException;
 import io.netty.util.concurrent.ScheduledFuture;
 import org.cloudburstmc.netty.channel.raknet.RakChannel;
-import org.cloudburstmc.netty.channel.raknet.RakDisconnectReason;
+import org.cloudburstmc.netty.channel.TransportDisconnectReason;
 import org.cloudburstmc.netty.channel.raknet.RakOfflineState;
 import org.cloudburstmc.netty.channel.raknet.config.RakChannelOption;
 import org.cloudburstmc.netty.handler.codec.raknet.common.*;
@@ -43,7 +43,10 @@ public class RakClientOfflineHandler extends SimpleChannelInboundHandler<ByteBuf
     private ScheduledFuture<?> retryFuture;
 
     private RakOfflineState state = RakOfflineState.HANDSHAKE_1;
-    private int connectionAttempts;
+    private int connectionAttempts = 0;
+    private int deniedConnectionAttempts = 0;
+    private TransportDisconnectReason denyReason;
+    private String denyMessage;
     private int cookie;
     private boolean security;
 
@@ -57,7 +60,8 @@ public class RakClientOfflineHandler extends SimpleChannelInboundHandler<ByteBuf
         Channel channel = ctx.channel();
         long timeout = this.rakChannel.config().getOption(RakChannelOption.RAK_CONNECT_TIMEOUT);
         this.timeoutFuture = channel.eventLoop().schedule(this::onTimeout, timeout, TimeUnit.MILLISECONDS);
-        this.retryFuture = channel.eventLoop().scheduleAtFixedRate(() -> this.onRetryAttempt(channel), 0, 1, TimeUnit.SECONDS);
+        this.retryFuture = channel.eventLoop().scheduleAtFixedRate(() -> this.onRetryAttempt(channel), 0,
+            this.rakChannel.config().getOption(RakChannelOption.RAK_TIME_BETWEEN_SEND_CONNECTION_ATTEMPTS_MS), TimeUnit.MILLISECONDS);
         this.successPromise.addListener(future -> safeCancel(this.timeoutFuture, channel));
         this.successPromise.addListener(future -> safeCancel(this.retryFuture, channel));
 
@@ -75,19 +79,28 @@ public class RakClientOfflineHandler extends SimpleChannelInboundHandler<ByteBuf
     }
 
     private void onRetryAttempt(Channel channel) {
-        switch (this.state) {
-            case HANDSHAKE_1:
+        if (this.rakChannel.config().getOption(RakChannelOption.RAK_COMPATIBILITY_MODE)) {
+            if (this.state != RakOfflineState.HANDSHAKE_COMPLETED) {
                 this.sendOpenConnectionRequest1(channel);
                 this.connectionAttempts++;
-                break;
-            case HANDSHAKE_2:
-                this.sendOpenConnectionRequest2(channel);
-                break;
+            }
+        } else {
+            switch (this.state) {
+                case HANDSHAKE_1:
+                    this.sendOpenConnectionRequest1(channel);
+                    this.connectionAttempts++;
+                    break;
+                case HANDSHAKE_2:
+                    this.sendOpenConnectionRequest2(channel);
+                    break;
+            }
         }
     }
 
     private void onTimeout() {
-        this.successPromise.tryFailure(new ConnectTimeoutException());
+        // If we received a denial reply but ran out of time before hitting the attempt limit
+        // (e.g. later replies were lost), fail with that reason rather than a generic timeout.
+        this.failConnection();
     }
 
     private void onSuccess(ChannelHandlerContext ctx) {
@@ -133,30 +146,68 @@ public class RakClientOfflineHandler extends SimpleChannelInboundHandler<ByteBuf
                 this.onSuccess(ctx);
                 return;
             case ID_INCOMPATIBLE_PROTOCOL_VERSION:
-                this.rakChannel.pipeline().fireUserEventTriggered(RakDisconnectReason.INCOMPATIBLE_PROTOCOL_VERSION);
+                this.rakChannel.pipeline().fireUserEventTriggered(TransportDisconnectReason.INCOMPATIBLE_PROTOCOL_VERSION);
                 this.successPromise.tryFailure(new IllegalStateException("Incompatible raknet version"));
                 return;
             case ID_ALREADY_CONNECTED:
-                this.rakChannel.pipeline().fireUserEventTriggered(RakDisconnectReason.ALREADY_CONNECTED);
-                this.successPromise.tryFailure(new ChannelException("Already connected"));
+                this.onConnectionDenied(TransportDisconnectReason.ALREADY_CONNECTED, "Already connected");
                 return;
             case ID_NO_FREE_INCOMING_CONNECTIONS:
-                this.rakChannel.pipeline().fireUserEventTriggered(RakDisconnectReason.NO_FREE_INCOMING_CONNECTIONS);
-                this.successPromise.tryFailure(new ChannelException("No free incoming connections"));
+                this.onConnectionDenied(TransportDisconnectReason.NO_FREE_INCOMING_CONNECTIONS, "No free incoming connections");
                 return;
             case ID_IP_RECENTLY_CONNECTED:
-                this.rakChannel.pipeline().fireUserEventTriggered(RakDisconnectReason.IP_RECENTLY_CONNECTED);
-                this.successPromise.tryFailure(new ChannelException("Address recently connected"));
+                this.onConnectionDenied(TransportDisconnectReason.IP_RECENTLY_CONNECTED, "Address recently connected");
                 return;
         }
     }
 
+    /**
+     * Handles a connection reply that denied the connection for a transient reason.
+     * Instead of failing immediately, the current handshake state is kept so the periodic retry task
+     * resends the open connection request. The connection is only failed once we run out of attempts.
+     */
+    private void onConnectionDenied(TransportDisconnectReason reason, String message) {
+        // Remember the latest denial so the timeout path can surface the real reason even if
+        // we never reach the attempt limit (e.g. some replies are lost).
+        this.denyReason = reason;
+        this.denyMessage = message;
+
+        int maxAttempts = this.rakChannel.config().getOption(RakChannelOption.RAK_MAX_CONNECTION_ATTEMPTS);
+        if (++this.deniedConnectionAttempts >= maxAttempts) {
+            this.failConnection();
+        }
+    }
+
+    private void failConnection() {
+        if (this.successPromise.isDone()) {
+            return;
+        }
+        if (this.denyReason != null) {
+            this.rakChannel.pipeline().fireUserEventTriggered(this.denyReason);
+            this.successPromise.tryFailure(new ChannelException(this.denyMessage));
+        } else {
+            this.successPromise.tryFailure(new ConnectTimeoutException());
+        }
+    }
+    
+    private void clearLastDeny() {
+        // Server might initially respond with an error, then proceed with a connection reply,
+        // but then fail to finish the connection in time and time-out.
+        // We clear it so it shows the time-out message.
+        this.denyReason = null;
+        this.denyMessage = null;
+    }
+
     private void onOpenConnectionReply1(ChannelHandlerContext ctx, ByteBuf buffer) {
+        this.clearLastDeny();
+
         long serverGuid = buffer.readLong();
         boolean security = buffer.readBoolean();
         if (security) {
             this.cookie = buffer.readInt();
             this.security = true;
+        } else {
+            this.security = false;
         }
         int mtu = buffer.readShort();
 
@@ -168,8 +219,14 @@ public class RakClientOfflineHandler extends SimpleChannelInboundHandler<ByteBuf
     }
 
     private void onOpenConnectionReply2(ChannelHandlerContext ctx, ByteBuf buffer) {
+        this.clearLastDeny();
+
         buffer.readLong(); // serverGuid
-        RakUtils.readAddress(buffer); // serverAddress
+        if (this.rakChannel.config().getOption(RakChannelOption.RAK_COMPATIBILITY_MODE)) {
+            RakUtils.skipAddress(buffer); // serverAddress
+        } else {
+            RakUtils.readAddress(buffer); // serverAddress
+        }
         int mtu = buffer.readShort();
         boolean security = buffer.readBoolean(); // security
         if (security) {
@@ -182,11 +239,8 @@ public class RakClientOfflineHandler extends SimpleChannelInboundHandler<ByteBuf
     }
 
     private void sendOpenConnectionRequest1(Channel channel) {
-        int mtuDiff = (MAXIMUM_MTU_SIZE - MINIMUM_MTU_SIZE) / 9;
-        int mtuSize = this.rakChannel.config().getOption(RakChannelOption.RAK_MTU) - (this.connectionAttempts * mtuDiff);
-        if (mtuSize < MINIMUM_MTU_SIZE) {
-            mtuSize = MINIMUM_MTU_SIZE;
-        }
+        int mtuSizeIndex = Math.min(this.connectionAttempts / 4, this.rakChannel.config().getOption(RakChannelOption.RAK_MTU_SIZES).length - 1);
+        int mtuSize = this.rakChannel.config().getOption(RakChannelOption.RAK_MTU_SIZES)[mtuSizeIndex];
 
         ByteBuf magicBuf = this.rakChannel.config().getOption(RakChannelOption.RAK_UNCONNECTED_MAGIC);
         int rakVersion = this.rakChannel.config().getOption(RakChannelOption.RAK_PROTOCOL_VERSION);
